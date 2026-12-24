@@ -81,6 +81,9 @@ Copy the HTTPS URL provided by ngrok (e.g., `https://your-ngrok-url.ngrok.io`)
    - **Authentication**: No Auth (for testing)
    - For production: Deploy your server and use the public URL
 
+> **Production note:** This sample ships with no authentication, no rate limiting and no crash restart.
+> If you put it on a public URL, you must add authentication, a rate limit and a process manager that restarts it on failure.
+
 ### Step 4: Use in Conversations
 
 Add the connector to your conversation using the "More" options, or add it via "@" then try these prompts:

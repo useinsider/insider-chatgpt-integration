@@ -2,13 +2,15 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { createServer as createNetServer } from 'node:net';
+import { connect, createServer as createNetServer } from 'node:net';
+import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 let child: ChildProcess;
+let port: number;
 let baseUrl: string;
 
 function freePort(): Promise<number> {
@@ -59,16 +61,18 @@ async function rpc(method: string, params: Record<string, unknown> = {}): Promis
 	return { status: res.status, body: await res.json() };
 }
 
+const initializeParams = {
+	protocolVersion: '2025-03-26',
+	capabilities: {},
+	clientInfo: { name: 'server-test', version: '1.0.0' },
+};
+
 function initialize(): Promise<{ status: number; body: any }> {
-	return rpc('initialize', {
-		protocolVersion: '2025-03-26',
-		capabilities: {},
-		clientInfo: { name: 'server-test', version: '1.0.0' },
-	});
+	return rpc('initialize', initializeParams);
 }
 
 before(async () => {
-	const port = await freePort();
+	port = await freePort();
 	baseUrl = `http://127.0.0.1:${port}`;
 	child = spawn(process.execPath, [join(projectRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs'), join(projectRoot, 'src', 'server.ts')], {
 		cwd: projectRoot,
@@ -101,6 +105,42 @@ test('sequential requests to the same process all succeed and the process stays 
 		assert.equal(response.body.error, undefined);
 		assert.ok(response.body.result);
 	}
+	assert.equal(child.exitCode, null);
+	const health = await fetch(`${baseUrl}/health`);
+	assert.equal(health.status, 200);
+});
+
+function sendRaw(request: Buffer): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const socket = connect(port, '127.0.0.1');
+		socket.once('error', reject);
+		socket.once('data', () => {
+			socket.destroy();
+			resolve();
+		});
+		socket.once('close', () => reject(new Error('socket closed before a response arrived')));
+		socket.write(request);
+	});
+}
+
+test('a gzip JSON body with trailing bytes does not crash the process', async () => {
+	const json = JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'initialize', params: initializeParams });
+	const body = Buffer.concat([gzipSync(json), Buffer.from([0x00]), Buffer.alloc(100 * 1024, 0x41)]);
+	const head = [
+		'POST /mcp HTTP/1.1',
+		`Host: 127.0.0.1:${port}`,
+		'Connection: keep-alive',
+		'Content-Type: application/json',
+		'Content-Encoding: gzip',
+		'Accept: application/json, text/event-stream',
+		`Content-Length: ${body.length}`,
+		'',
+		'',
+	].join('\r\n');
+
+	await sendRaw(Buffer.concat([Buffer.from(head, 'latin1'), body]));
+
+	await new Promise((resolve) => setTimeout(resolve, 500));
 	assert.equal(child.exitCode, null);
 	const health = await fetch(`${baseUrl}/health`);
 	assert.equal(health.status, 200);
