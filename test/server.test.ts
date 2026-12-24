@@ -110,15 +110,21 @@ test('sequential requests to the same process all succeed and the process stays 
 	assert.equal(health.status, 200);
 });
 
-function sendRaw(request: Buffer): Promise<void> {
+function sendRaw(request: Buffer): Promise<number> {
 	return new Promise((resolve, reject) => {
 		const socket = connect(port, '127.0.0.1');
+		let received = '';
+		socket.setTimeout(5000, () => socket.destroy(new Error('no response within 5000 ms')));
 		socket.once('error', reject);
-		socket.once('data', () => {
-			socket.destroy();
-			resolve();
+		socket.on('data', (chunk) => {
+			received += chunk.toString('latin1');
+			const match = /^HTTP\/1\.1 (\d{3}) /.exec(received);
+			if (match) {
+				socket.destroy();
+				resolve(Number(match[1]));
+			}
 		});
-		socket.once('close', () => reject(new Error('socket closed before a response arrived')));
+		socket.once('close', () => reject(new Error('socket closed before a status line arrived')));
 		socket.write(request);
 	});
 }
@@ -138,7 +144,8 @@ test('a gzip JSON body with trailing bytes does not crash the process', async ()
 		'',
 	].join('\r\n');
 
-	await sendRaw(Buffer.concat([Buffer.from(head, 'latin1'), body]));
+	const status = await sendRaw(Buffer.concat([Buffer.from(head, 'latin1'), body]));
+	assert.ok(status === 200 || status === 400, `unexpected status ${status}`);
 
 	await new Promise((resolve) => setTimeout(resolve, 500));
 	assert.equal(child.exitCode, null);
